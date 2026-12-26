@@ -1,0 +1,65 @@
+# Once a day: copy TCGplayer's Pokémon prices from tcgcsv.com and publish them on GitHub Pages.
+name: Daily prices
+on:
+  schedule:
+    - cron: "30 21 * * *"   # 21:30 UTC = 7:30 am in Queensland
+  workflow_dispatch:         # the "Run workflow" button
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+    steps:
+      - name: Download prices
+        shell: python
+        run: |
+          import json, os, pathlib, sys, time, urllib.request
+          BASE = os.environ.get("BASE", "https://tcgcsv.com/tcgplayer")
+          OUT = pathlib.Path("site/tcgplayer")
+          failed, total = 0, 0
+
+          def fetch(path):
+              global failed, total
+              total += 1
+              for attempt in range(3):
+                  time.sleep(0.25 + 5 * attempt)
+                  try:
+                      req = urllib.request.Request(f"{BASE}/{path}", headers={"User-Agent": "ArbicardPrices/1.0"})
+                      with urllib.request.urlopen(req, timeout=60) as r:
+                          body = r.read()
+                      data = json.loads(body)
+                      target = OUT / path
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(body)
+                      return data
+                  except Exception as e:
+                      error = e
+              failed += 1
+              print("failed", path, error)
+              return None
+
+          if not fetch("categories"):
+              sys.exit("Could not reach the price source")
+          for category in (3, 85):   # 3 = Pokémon, 85 = Pokémon Japan
+              groups = fetch(f"{category}/groups")
+              if not groups:
+                  sys.exit("Could not read the set list")
+              for g in groups["results"]:
+                  for kind in ("products", "prices"):
+                      fetch(f"{category}/{g['groupId']}/{kind}")
+          print(f"{total - failed} of {total} files downloaded")
+          if failed > total * 0.02:
+              sys.exit("Too many failures: keeping yesterday's prices")
+          pathlib.Path("site/index.html").write_text("Price files updated " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()))
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
